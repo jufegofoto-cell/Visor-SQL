@@ -4,36 +4,29 @@
 const { app, BrowserWindow, Menu, shell, dialog, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { DATA_EXT, isFile, fileInfo, registerScheme, setupFileAccess } = require('./desktop-io');
 
 // Los archivos SQL anuales sub-horarios pueden ser grandes: más memoria para el motor JS
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=4096');
 
-const DATA_EXT = /\.(sql|db|sqlite|sqlite3|epw|csv)$/i;
 const MAX_RECENT = 10;
 let win = null;
 let rendererReady = false;
 const pending = []; // archivos recibidos antes de que la ventana esté lista
 
 if (!app.requestSingleInstanceLock()) { app.quit(); }
+registerScheme(); // protocolo visor-file:// para leer archivos grandes sin copiarlos por IPC
 
 // ---------- Archivos pasados por el sistema (doble clic, «Abrir con», arrastrar al ícono) ----------
 function filesFromArgv(argv, cwd) {
     return argv.slice(1).filter(a => a && !a.startsWith('-') && DATA_EXT.test(a))
         .map(a => path.resolve(cwd || process.cwd(), a)).filter(isFile);
 }
-function isFile(p) { try { return fs.statSync(p).isFile(); } catch (e) { return false; } }
-
-async function readDataFile(p) {
-    const full = path.resolve(String(p || ''));
-    if (!DATA_EXT.test(full)) throw new Error('Tipo de archivo no admitido');
-    if (!isFile(full)) throw new Error('No se encontró el archivo: ' + full);
-    const data = await fs.promises.readFile(full);
-    return { path: full, name: path.basename(full), size: data.length, data };
-}
+// La ventana recibe solo ruta, nombre y tamaño; lee el contenido por visor-file:// (desktop-io.js)
 async function sendFile(p, asCase = false) {
     if (!win || !rendererReady) { pending.push({ p, asCase }); return; }
     try {
-        const f = await readDataFile(p);
+        const f = fileInfo(p);
         win.webContents.send('open-file', Object.assign(f, { asCase }));
         if (!asCase) noteRecent(f.path);
     } catch (e) {
@@ -107,10 +100,6 @@ ipcMain.on('renderer-ready', () => {
     rendererReady = true;
     const list = pending.splice(0);
     list.forEach(x => sendFile(x.p, x.asCase));
-});
-ipcMain.handle('read-file', async (_e, p) => {
-    const f = await readDataFile(p);
-    return f;
 });
 ipcMain.handle('open-dialog', async (_e, asCase) => {
     const r = await dialog.showOpenDialog(win, {
@@ -211,6 +200,7 @@ app.on('second-instance', (_e, argv, workingDirectory) => {
 app.on('open-file', (e, p) => { e.preventDefault(); sendFile(p); });
 
 app.whenReady().then(() => {
+    setupFileAccess();
     buildMenu();
     createWindow();
     filesFromArgv(process.argv).forEach(p => pending.push({ p, asCase: false }));

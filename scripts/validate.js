@@ -31,7 +31,7 @@ ok('Script principal compila');
 
 // Funciones de la versión 2.6 presentes
 ['buildComfort', 'updateVentilation', 'updateHeatBalance', 'readSqlCase', 'tabularSummary', 'exportExcel', 'generateReport', 'exportPlotImage',
-  'openSqlPrepared', 'applySession', 'setUnitSystem', 'initDragDrop']
+  'openSqlPrepared', 'applySession', 'setUnitSystem', 'initDragDrop', 'sqlExtract', 'storeStats', 'buildStore']
   .forEach(fn => { if (!new RegExp('function ' + fn + '\\(').test(html)) fail(`Falta la función ${fn}`); });
 ok('Módulos: confort, ventilación, balance, casos, resumen, exportaciones, sesiones, unidades y escritorio');
 
@@ -52,8 +52,10 @@ if (m[1] !== pkg.version) fail(`APP_VERSION (${m[1]}) ≠ package.json (${pkg.ve
 ok(`Versión ${pkg.version} coherente (HTML = package.json)`);
 
 // Escritorio
-['main.js', 'preload.js'].forEach(f => { if (!fs.existsSync(path.join(__dirname, '..', f))) fail('Falta ' + f); });
-if (!(pkg.build.files || []).includes('preload.js')) fail('preload.js no está en build.files');
-ok('main.js + preload.js');
+['main.js', 'preload.js', 'desktop-io.js'].forEach(f => {
+  if (!fs.existsSync(path.join(__dirname, '..', f))) fail('Falta ' + f);
+  if (f !== 'main.js' && !(pkg.build.files || []).includes(f)) fail(f + ' no está en build.files');
+});
+ok('main.js + preload.js + desktop-io.js');
 
 console.log('Validación correcta.');

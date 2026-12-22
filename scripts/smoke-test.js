@@ -2,6 +2,8 @@
 // Abre app/index.html con preload.js en una ventana oculta, carga dos SQL reales de EnergyPlus
 // (tests/fixtures, enero, modelo AirflowNetwork de 3 zonas) y recorre las funciones principales.
 const { app, BrowserWindow, ipcMain } = require('electron');
+const { registerScheme, setupFileAccess, fileInfo } = require('../desktop-io');
+registerScheme();
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -13,7 +15,6 @@ const errors = [];
 const downloads = [];
 
 // Manejadores equivalentes a los de main.js
-ipcMain.handle('read-file', async (_e, p) => { const data = await fs.promises.readFile(p); return { path: p, name: path.basename(p), size: data.length, data }; });
 ipcMain.handle('recents', () => []);
 ipcMain.handle('clear-recents', () => true);
 ipcMain.handle('open-dialog', () => []);
@@ -29,6 +30,7 @@ function finish(code) {
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 app.whenReady().then(async () => {
+    setupFileAccess();
     const win = new BrowserWindow({ show: false, width: 1500, height: 950,
         webPreferences: { preload: path.join(ROOT, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
     win.webContents.on('console-message', function (e) {
@@ -47,7 +49,7 @@ app.whenReady().then(async () => {
     const until = async (cond, ms = 120000) => { const t0 = Date.now(); while (!(await js(cond))) { if (Date.now() - t0 > ms) throw new Error('Esperando: ' + cond); await wait(100); } };
     const idle = () => until(`document.getElementById('loading').style.display === 'none'`);
     const check = (ok, msg) => { if (!ok) throw new Error(msg); console.log('✓ ' + msg); };
-    const send = (file, asCase) => { const data = fs.readFileSync(file); win.webContents.send('open-file', { path: file, name: path.basename(file), size: data.length, data, asCase }); };
+    const send = (file, asCase) => win.webContents.send('open-file', Object.assign(fileInfo(file), { asCase }));
     try {
         await until('typeof SQL !== "undefined" && !!SQL');
         await until('true'); for (let i = 0; i < 50 && !ready; i++) await wait(100);
@@ -56,10 +58,12 @@ app.whenReady().then(async () => {
 
         send(path.join(FIX, 'caso_A.sql'), false);
         await until(`App.backend === 'sql'`); await idle();
-        const info = await js(`({ n: App.variables.length, z: App.zones.length, worker: App.lastLoad && App.lastLoad.worker, path: App.filePath,
+        const info = await js(`({ n: App.variables.length, z: App.zones.length, worker: App.lastLoad && App.lastLoad.worker, extract: App.lastLoad && App.lastLoad.extract, path: App.filePath,
             off: [...document.querySelectorAll('.tab-btn.disabled')].map(b => b.dataset.tab), tab: !!App.tabSummary })`);
         check(info.n > 20 && info.z === 3, `SQL cargado: ${info.n} variables, ${info.z} zonas`);
-        check(info.worker === true, 'Índice y conteos calculados en el Worker');
+        check(info.worker === true && info.extract === true, 'Series extraídas en el Worker (una sola lectura de ReportData)');
+        const st = await js(`({ rows: App.store.rows, vars: App.store.size, rd: App.db.exec('SELECT COUNT(*) FROM ReportData')[0].values[0][0], stats: (App.statsCache = null, computeGlobalStats().length) })`);
+        check(st.rows > 0 && st.vars === info.n && st.rd === 0 && st.stats >= info.n, `Base reducida (ReportData vacía) y ${st.rows} registros en memoria; estadísticas de ${st.stats} variables`);
         check(info.path.endsWith('caso_A.sql'), 'Ruta del archivo registrada (recientes / sesión)');
         check(!['zonetemp', 'ventilation', 'heatbal', 'cases'].some(t => info.off.includes(t)), 'Pestañas de análisis activas');
         check(info.tab, 'Indicadores de los reportes tabulares');
@@ -105,6 +109,9 @@ app.whenReady().then(async () => {
         for (let i = 0; i < 600 && downloads.length < 4; i++) await wait(100);
         const ok = ext => downloads.some(d => d.name.endsWith(ext) && d.state === 'completed' && d.size > 1000);
         check(ok('.png') && ok('.svg') && ok('.xlsx') && ok('.pdf'), `Exportaciones: ${downloads.map(d => `${d.name.split('.').pop()} ${(d.size / 1024).toFixed(0)} KB`).join(', ')}`);
+
+        await js(`openPath(${JSON.stringify(path.join(FIX, 'caso_B.sql'))})`); await idle();
+        check(await js(`App.fileName === 'caso_B.sql' && App.variables.length > 20 && App.lastLoad.extract`), 'Abrir por ruta (recientes / sesión) con lectura en bloques');
 
         check(errors.length === 0, 'Sin errores en la consola' + (errors.length ? ': ' + errors.join(' | ') : ''));
         clearTimeout(timer);

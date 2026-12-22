@@ -68,7 +68,7 @@
         <div class="flex items-center gap-3">
             <div class="w-10 h-10 rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center text-white text-lg font-bold">▣</div>
             <div>
-                <h1 class="text-xl font-bold text-slate-900">EP/OS SQL Data Viewer <span class="text-xs text-emerald-700 font-normal">V<span class="app-version">2.7.0</span> · offline</span></h1>
+                <h1 class="text-xl font-bold text-slate-900">EP/OS SQL Data Viewer <span class="text-xs text-emerald-700 font-normal">V<span class="app-version">2.7.1</span> · offline</span></h1>
                 <p class="text-xs text-slate-600">Visualizador de simulaciones EnergyPlus &amp; OpenStudio · SQL / EPW / CSV</p>
             </div>
         </div>
@@ -619,7 +619,7 @@
             <div id="tab-about" class="tab-content hidden fade-in">
                 <div class="glass rounded-xl p-6 mb-4">
                     <h2 class="text-2xl font-bold text-slate-900 mb-1">Acerca del visor</h2>
-                    <p class="text-sm text-slate-600 mb-4">EP/OS SQL Data Viewer v<span class="app-version">2.7.0</span> · visor offline de resultados de simulación térmica</p>
+                    <p class="text-sm text-slate-600 mb-4">EP/OS SQL Data Viewer v<span class="app-version">2.7.1</span> · visor offline de resultados de simulación térmica</p>
                     <p class="text-slate-700 leading-relaxed max-w-4xl">
                         Lee el archivo <code class="bg-slate-100 px-1 rounded">eplusout.sql</code> que generan EnergyPlus y OpenStudio
                         (también archivos climáticos <b>EPW</b> y tablas <b>CSV</b>) y lo grafica sin conexión a internet.
@@ -1987,17 +1987,19 @@ async function handleFile(input) {
     showLoading('Leyendo ' + file.name + '...');
     try {
         if (['sql', 'db', 'sqlite', 'sqlite3'].includes(ext)) {
-            if (file.size > 500 * 1024 * 1024) showToast('Archivo muy grande (>500 MB): puede agotar la memoria del navegador', 'error');
+            if (file.size > 700 * 1024 * 1024) showToast(`Archivo grande (${(file.size / 1073741824).toFixed(2)} GB): la lectura puede tardar uno o dos minutos.${memMsg(file)}`, 'info');
             if (!SQL) { // esperar a que el motor termine de iniciar
                 await new Promise(res => { const t = setInterval(() => { if (SQL) { clearInterval(t); res(); } }, 100); });
             }
             const pre = await openSqlPrepared(file, setLoadingText);
-            App.db = pre.db; App.preCounts = pre.counts;
+            App.db = pre.db; App.preCounts = pre.counts; App.store = pre.store;
             App.backend = 'sql';
             setLoadingText('Leyendo variables y periodos...');
             detectSchema();
             await processSQLDatabase();
             App.preCounts = null;
+            if (!App.variables.length && App.store && App.store.rows === 0)
+                throw new Error('el archivo no contiene registros en ReportData (revise que la simulación terminó y que pidió Output:Variable / Output:Meter).');
         } else if (ext === 'epw') {
             parseEPW(await file.text());
         } else if (ext === 'csv') {
@@ -2522,7 +2524,16 @@ function fillDayTypeSelect(v) {
 function fetchSeries(varId, envIndex) {
     const out = [];
     const cv = (App.varById.get(varId) || {}).conv; // unidades IP: valor = a·x + b
-    if (App.backend === 'sql') {
+    if (App.backend === 'sql' && App.store) {
+        const s = App.store.get(varId);
+        if (!s) return out;
+        const T = s.t, V = s.v, all = envIndex === null || envIndex === undefined || envIndex === '';
+        for (let i = 0; i < T.length; i++) {
+            const t = App.timeByIndex.get(T[i]);
+            if (!t || (!all && t.envIndex != envIndex)) continue;
+            out.push({ t, value: cv ? cv.a * V[i] + cv.b : V[i] });
+        }
+    } else if (App.backend === 'sql') {
         const res = safeExec(`SELECT rd.TimeIndex, rd.Value FROM ReportData rd WHERE rd.ReportDataDictionaryIndex = ${varId} ORDER BY rd.TimeIndex`);
         const rows = res && res[0] ? res[0].values : [];
         for (let i = 0; i < rows.length; i++) {
@@ -3035,7 +3046,9 @@ function computeGlobalStats() {
     const push = (v, month, min, max, mean, sum, n, std, dmin, dmax) => out.push({
         id: v.id, name: v.name, keyValue: v.keyValue || '', units: v.units || '', isMeter: v.isMeter, freq: v.freqLabel,
         month, min, max, mean, sum, n, std, dmin: v.subdaily ? dmin : null, dmax: v.subdaily ? dmax : null });
-    if (App.backend === 'sql' && hasTable('Time')) {
+    if (App.backend === 'sql' && App.store) {
+        storeStats(App.store, App.variables, App.timeByIndex, env, monthly, push);
+    } else if (App.backend === 'sql' && hasTable('Time')) {
         const warm = hasColumn('Time', 'WarmupFlag') ? 'AND (t.WarmupFlag IS NULL OR t.WarmupFlag = 0)' : '';
         const envW = env !== '' ? `AND t.EnvironmentPeriodIndex = ${parseInt(env)}` : '';
         const mc = monthly ? ', t.Month' : '';
@@ -3865,7 +3878,7 @@ ggplot(df, aes(x = Time, y = Value)) +
 //  comparación de casos, resumen de reportes tabulares y exportaciones
 //  (PNG/SVG de cada gráfico, libro Excel por pestaña e informe PDF)
 // ============================================================
-const APP_VERSION = '2.7.0';
+const APP_VERSION = '2.7.1';
 
 // Índice en memoria para acelerar las consultas por variable (el archivo original no se modifica)
 function ensureIndexes(db) {
@@ -4924,8 +4937,13 @@ function caseSeries(c, varId, env) {
     if (c.cache.has(k)) return c.cache.get(k);
     const out = [];
     let res = null;
-    try { res = c.db.exec(`SELECT TimeIndex, Value FROM ReportData WHERE ReportDataDictionaryIndex = ${parseInt(varId)} ORDER BY TimeIndex`); } catch (e) {}
     const v = c.varById.get(parseInt(varId)), cv = v && v.conv;
+    if (c.store) {
+        const s = c.store.get(parseInt(varId));
+        if (s) res = [{ values: Array.from(s.t, (ti, i) => [ti, s.v[i]]) }];
+    } else {
+        try { res = c.db.exec(`SELECT TimeIndex, Value FROM ReportData WHERE ReportDataDictionaryIndex = ${parseInt(varId)} ORDER BY TimeIndex`); } catch (e) {}
+    }
     (res && res[0] ? res[0].values : []).forEach(([ti, val]) => {
         const t = c.timeByIndex.get(ti);
         if (!t || val === null) return;
@@ -4964,6 +4982,7 @@ async function addCaseFileList(files) {
             const pre = await openSqlPrepared(f, t => setLoadingText(`${f.name}: ${t}`));
             const db = pre.db;
             const c = readSqlCase(db, pre.counts);
+            c.store = pre.store;
             if (!c.variables.length) { db.close(); throw new Error('sin series con datos'); }
             const id = CASES.nextId++;
             Object.assign(c, { id: 'c' + id, path: filePathOf(f), name: f.name.replace(/\.(sql|db|sqlite3?)$/i, '').replace(/^eplusout$/i, 'Caso ' + (CASES.list.length + 1)), fileName: f.name, size: f.size });
@@ -5507,7 +5526,7 @@ function addonsReset() {
     ['zt-comfort-table', 'vn-table', 'vt-table', 'hb-table', 'cmp-table', 'cmp-comfort-table', 'ov-tab-zones', 'ov-tab-cards'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
     document.getElementById('zt-comfort-sec').classList.add('hidden');
     document.getElementById('ov-tabular').classList.add('hidden');
-    App.surfZone = new Map(); App.tabSummary = undefined; App._srcKey = null; App.filePath = '';
+    App.surfZone = new Map(); App.tabSummary = undefined; App._srcKey = null; App.filePath = ''; App.store = null;
     VN.selected.clear(); HB.off.clear();
 }
 window.addEventListener('DOMContentLoaded', () => {
@@ -5533,31 +5552,97 @@ window.addEventListener('DOMContentLoaded', () => {
 //  recientes, arrastrar y soltar), sesiones .json y unidades SI / IP
 // ============================================================
 
-// ---------- Carga del SQL en un Web Worker ----------
-// El worker abre la base, crea el índice de ReportData y cuenta los registros por variable
-// (las dos operaciones que recorren toda la tabla); la ventana sigue respondiendo mientras tanto.
+// ---------- Carga del SQL: extracción de series en una sola lectura ----------
+// sqlExtract recorre ReportData una vez (en orden de inserción, sin ordenar ni indexar), guarda cada
+// serie en arreglos tipados y vacía ReportData dentro de la base, que queda pequeña. Se ejecuta en un
+// Web Worker (la ventana sigue respondiendo) y, si no hay Worker, en el hilo principal.
+// Memoria pico ≈ 2 × archivo (archivo + copia de SQLite) mientras se lee; luego ≈ 8–12 bytes por registro.
+function sqlExtract(SQLX, bytes, post) {
+    var t0 = Date.now();
+    var db = new SQLX.Database(bytes);
+    try { if (bytes.buffer.transfer) bytes.buffer.transfer(0); } catch (x) { /* navegador sin ArrayBuffer.transfer: lo libera el recolector */ }
+    bytes = null;
+    var cols = function (t) { try { var r = db.exec('PRAGMA table_info(' + t + ')'); return r[0] ? r[0].values.map(function (v) { return v[1]; }) : null; } catch (x) { return null; } };
+    var rd = cols('ReportData'), tm = cols('Time');
+    if (!rd || !tm || rd.indexOf('Value') < 0) {
+        var raw = db.export(); db.close();
+        return { bytes: raw, counts: null, store: null };
+    }
+    // Tiempos válidos (sin días de calentamiento) → periodo de simulación
+    var hasEnv = tm.indexOf('EnvironmentPeriodIndex') >= 0, hasWarm = tm.indexOf('WarmupFlag') >= 0;
+    var tr = db.exec('SELECT TimeIndex' + (hasEnv ? ', EnvironmentPeriodIndex' : '') + ' FROM Time' + (hasWarm ? ' WHERE WarmupFlag IS NULL OR WarmupFlag = 0' : ''));
+    var trows = tr[0] ? tr[0].values : [], maxT = 0, k;
+    for (k = 0; k < trows.length; k++) if (trows[k][0] > maxT) maxT = trows[k][0];
+    var NONE = -2147483648, envOf = new Int32Array(maxT + 1).fill(NONE);
+    for (k = 0; k < trows.length; k++) if (trows[k][0] >= 0) envOf[trows[k][0]] = hasEnv ? (trows[k][1] == null ? 1 : trows[k][1]) : 1;
+    trows = null; tr = null;
+    var total = 0;
+    try { var mr = db.exec('SELECT MAX(rowid) FROM ReportData'); total = (mr[0] && mr[0].values[0][0]) || 0; } catch (x) {}
+    post('Leyendo series: 0 %');
+    var st = db.prepare('SELECT ReportDataDictionaryIndex, TimeIndex, Value FROM ReportData WHERE Value IS NOT NULL');
+    var CH = 8192, vars = new Map(), n = 0, seen = 0, step = 0, r, ti, e, o;
+    while (st.step()) {
+        r = st.get(); seen++;
+        if (++step === 2000000) { step = 0; post('Leyendo series: ' + (total ? Math.min(99, Math.round(100 * seen / total)) : Math.round(seen / 1e6) + ' M') + (total ? ' %' : ' registros') + ' (' + Math.round(seen / 1e6) + ' de ' + Math.round(total / 1e6) + ' millones)'); }
+        ti = r[1];
+        e = ti >= 0 && ti <= maxT ? envOf[ti] : NONE;
+        if (e === NONE) continue;
+        o = vars.get(r[0]);
+        if (!o) { o = { tc: [], vc: [], t: new Int32Array(CH), v: new Float64Array(CH), k: 0, n: 0, last: -2147483648, sorted: true, ec: {} }; vars.set(r[0], o); }
+        if (o.k === CH) { o.tc.push(o.t); o.vc.push(o.v); o.t = new Int32Array(CH); o.v = new Float64Array(CH); o.k = 0; }
+        if (ti < o.last) o.sorted = false;
+        o.last = ti; o.t[o.k] = ti; o.v[o.k] = r[2]; o.k++; o.n++; n++;
+        o.ec[e] = (o.ec[e] || 0) + 1;
+    }
+    st.free();
+    post('Organizando ' + vars.size + ' series...');
+    // Arreglos definitivos; las secuencias de tiempo idénticas se comparten
+    var ids = [], tref = [], times = [], vals = [], counts = [], cand = new Map();
+    vars.forEach(function (o, id) {
+        var N = o.n, T = new Int32Array(N), V = new Float64Array(N), p = 0, c;
+        for (c = 0; c < o.tc.length; c++) { T.set(o.tc[c], p); V.set(o.vc[c], p); p += CH; }
+        T.set(o.t.subarray(0, o.k), p); V.set(o.v.subarray(0, o.k), p);
+        o.tc = o.vc = null; o.t = o.v = null;
+        if (!o.sorted) {
+            var ord = Array.from({ length: N }, function (_, q) { return q; }).sort(function (a, b) { return T[a] - T[b]; });
+            var T2 = new Int32Array(N), V2 = new Float64Array(N);
+            for (c = 0; c < N; c++) { T2[c] = T[ord[c]]; V2[c] = V[ord[c]]; }
+            T = T2; V = V2;
+        }
+        var key = N + '|' + (N ? T[0] + '|' + T[N - 1] + '|' + T[N >> 1] : ''), list = cand.get(key), hit = -1;
+        if (list) for (c = 0; c < list.length && hit < 0; c++) {
+            var A = times[list[c]], same = true;
+            for (var q = 0; q < N; q++) if (A[q] !== T[q]) { same = false; break; }
+            if (same) hit = list[c];
+        }
+        if (hit < 0) { hit = times.length; times.push(T); if (list) list.push(hit); else cand.set(key, [hit]); }
+        ids.push(id); tref.push(hit); vals.push(V);
+        Object.keys(o.ec).forEach(function (ek) { counts.push([id, Number(ek), o.ec[ek]]); });
+    });
+    vars = null;
+    post('Reduciendo la base (las series ya están en memoria)...');
+    try {
+        db.exec('PRAGMA journal_mode=OFF');
+        db.exec('DROP TABLE ReportData');
+        db.exec('CREATE TABLE ReportData (ReportDataIndex INTEGER PRIMARY KEY, TimeIndex INTEGER, ReportDataDictionaryIndex INTEGER, Value REAL)');
+        db.exec('VACUUM');
+    } catch (x) { /* si no se puede reducir, la base sigue completa */ }
+    var small = db.export();
+    db.close();
+    return { bytes: small, counts: counts, store: { ids: Int32Array.from(ids), tref: Int32Array.from(tref), times: times, vals: vals, rows: n, ms: Date.now() - t0 } };
+}
 const SQL_WORKER_SRC = `
+${sqlExtract.toString()}
 self.onmessage = async function (e) {
   var d = e.data, post = function (t) { self.postMessage({ progress: t }); };
   try {
     var SQLW = await initSqlJs({ wasmBinary: d.wasm });
     post('Abriendo base de datos...');
-    var db = new SQLW.Database(new Uint8Array(d.bytes));
-    var cols = function (t) { try { var r = db.exec('PRAGMA table_info(' + t + ')'); return r[0] ? r[0].values.map(function (v) { return v[1]; }) : null; } catch (x) { return null; } };
-    var counts = null, rd = cols('ReportData'), tm = cols('Time');
-    if (rd) {
-      post('Indexando series (ReportData)...');
-      db.exec('CREATE INDEX IF NOT EXISTS vsql_rd_var ON ReportData (ReportDataDictionaryIndex, TimeIndex)');
-      if (tm && tm.indexOf('EnvironmentPeriodIndex') >= 0) {
-        post('Contando registros por variable...');
-        var warm = tm.indexOf('WarmupFlag') >= 0 ? 'AND (t.WarmupFlag IS NULL OR t.WarmupFlag = 0)' : '';
-        var r = db.exec('SELECT rd.ReportDataDictionaryIndex, t.EnvironmentPeriodIndex, COUNT(*) FROM ReportData rd JOIN Time t ON t.TimeIndex = rd.TimeIndex WHERE rd.Value IS NOT NULL ' + warm + ' GROUP BY rd.ReportDataDictionaryIndex, t.EnvironmentPeriodIndex');
-        counts = r[0] ? r[0].values : [];
-      }
-    }
-    post('Preparando datos...');
-    var out = db.export(); db.close();
-    self.postMessage({ ok: true, bytes: out, counts: counts }, [out.buffer]);
+    var bytes = new Uint8Array(d.bytes); d.bytes = null; e = null;
+    var r = sqlExtract(SQLW, bytes, post); bytes = null;
+    var tl = [r.bytes.buffer];
+    if (r.store) { r.store.times.forEach(function (a) { tl.push(a.buffer); }); r.store.vals.forEach(function (a) { tl.push(a.buffer); }); }
+    self.postMessage({ ok: true, bytes: r.bytes, counts: r.counts, store: r.store }, tl);
   } catch (err) { self.postMessage({ ok: false, error: String((err && err.message) || err) }); }
 };`;
 let _sqlWorkerURL = null;
@@ -5585,23 +5670,83 @@ function workerPrepare(bytes, progress) {
         w.postMessage({ wasm, bytes: bytes.buffer }, [wasm, bytes.buffer]);
     });
 }
+// Series extraídas → Map(id → { t: Int32Array (TimeIndex), v: Float64Array })
+function buildStore(st) {
+    if (!st) return null;
+    const m = new Map();
+    for (let i = 0; i < st.ids.length; i++) m.set(st.ids[i], { t: st.times[st.tref[i]], v: st.vals[i] });
+    m.rows = st.rows; m.ms = st.ms; m.timeArrays = st.times.length;
+    return m;
+}
+function memMsg(file) {
+    const gb = file.size / 1073741824;
+    return gb >= 1 ? ` Archivo de ${gb.toFixed(1)} GB: durante la lectura se necesitan unos ${Math.ceil(gb * 2.2)} GB de memoria libre.` : '';
+}
 function setLoadingText(t) { const el = document.getElementById('loading-text'); if (el) el.textContent = t; }
 async function openSqlPrepared(file, progress) {
     const t0 = performance.now();
+    let workerErr = null;
     if (window.Worker && !App.noWorker) {
         try {
             const r = await workerPrepare(new Uint8Array(await file.arrayBuffer()), progress);
             const db = new SQL.Database(r.bytes);
-            App.lastLoad = { worker: true, ms: Math.round(performance.now() - t0) };
-            return { db, counts: r.counts };
-        } catch (e) { console.warn('Carga en segundo plano no disponible; se usa el hilo principal:', e.message); }
+            App.lastLoad = { worker: true, extract: !!r.store, ms: Math.round(performance.now() - t0), rows: r.store ? r.store.rows : null, smallDb: r.bytes.length };
+            return { db, counts: r.counts, store: buildStore(r.store) };
+        } catch (e) {
+            workerErr = e;
+            console.warn('Carga en segundo plano no disponible; se usa el hilo principal:', e.message);
+        }
     }
-    if (progress) progress('Indexando series...');
+    // Sin Worker (o si falló): la misma extracción en el hilo principal (la ventana se congela mientras lee)
+    if (progress) progress('Leyendo series (sin proceso en segundo plano)...');
     await new Promise(r => setTimeout(r, 30));
-    const db = new SQL.Database(new Uint8Array(await file.arrayBuffer()));
-    ensureIndexes(db);
-    App.lastLoad = { worker: false, ms: Math.round(performance.now() - t0) };
-    return { db, counts: null };
+    try {
+        const ab = await file.arrayBuffer();
+        if (!ab.byteLength && file.size) throw workerErr || new Error('no se pudo leer el archivo');
+        const r = sqlExtract(SQL, new Uint8Array(ab), t => { if (progress) progress(t); });
+        const db = new SQL.Database(r.bytes);
+        App.lastLoad = { worker: false, extract: !!r.store, ms: Math.round(performance.now() - t0), rows: r.store ? r.store.rows : null, smallDb: r.bytes.length };
+        return { db, counts: r.counts, store: buildStore(r.store) };
+    } catch (e) {
+        const oom = /memory|allocation|Array buffer|out of memory|RangeError/i.test(String(e && e.message) + ' ' + String(workerErr && workerErr.message));
+        throw new Error(oom ? 'memoria insuficiente para abrir el archivo.' + memMsg(file) + ' Cierre otros programas o use una salida con menos variables o menor frecuencia.'
+            : (e && e.message) || String(e));
+    }
+}
+
+// Estadísticas por variable (y por mes) desde los arreglos: mín, máx, media, suma, n, desviación y
+// promedio de mínimos y máximos diarios. Mismo resultado que la versión SQL, en una pasada por variable.
+function storeStats(store, vars, timeByIndex, env, monthly, push) {
+    let maxT = 0;
+    timeByIndex.forEach((_, k) => { if (k > maxT) maxT = k; });
+    const envA = new Int32Array(maxT + 1).fill(-2147483648), monA = new Int8Array(maxT + 1), dayA = new Int32Array(maxT + 1);
+    timeByIndex.forEach((t, k) => { envA[k] = t.envIndex == null ? 1 : t.envIndex; monA[k] = t.month; dayA[k] = (t.envIndex || 0) * 400 + t.absDay; });
+    const envSel = env === '' || env === null || env === undefined ? null : parseInt(env);
+    vars.forEach(v => {
+        const s = store.get(v.id);
+        if (!s) return;
+        const a = v.conv ? v.conv.a : 1, b = v.conv ? v.conv.b : 0, T = s.t, V = s.v;
+        const G = monthly ? 13 : 1;
+        const mn = new Float64Array(G).fill(Infinity), mx = new Float64Array(G).fill(-Infinity), sm = new Float64Array(G), s2 = new Float64Array(G), nn = new Float64Array(G),
+            dmn = new Float64Array(G), dmx = new Float64Array(G), nd = new Float64Array(G);
+        let cd = -1, cg = 0, cmn = 0, cmx = 0;
+        const flush = () => { if (cd >= 0) { dmn[cg] += cmn; dmx[cg] += cmx; nd[cg]++; } };
+        for (let i = 0; i < T.length; i++) {
+            const ti = T[i];
+            if (ti > maxT || envA[ti] === -2147483648 || (envSel !== null && envA[ti] !== envSel)) continue;
+            const x = a * V[i] + b, g = monthly ? monA[ti] : 0, dk = dayA[ti];
+            if (x < mn[g]) mn[g] = x; if (x > mx[g]) mx[g] = x;
+            sm[g] += x; s2[g] += x * x; nn[g]++;
+            if (dk !== cd) { flush(); cd = dk; cg = g; cmn = x; cmx = x; }
+            else { if (x < cmn) cmn = x; if (x > cmx) cmx = x; }
+        }
+        flush();
+        for (let g = 0; g < G; g++) {
+            if (!nn[g]) continue;
+            const mean = sm[g] / nn[g];
+            push(v, monthly ? g : null, mn[g], mx[g], mean, sm[g], nn[g], Math.sqrt(Math.max(0, s2[g] / nn[g] - mean * mean)), dmn[g] / nd[g], dmx[g] / nd[g]);
+        }
+    });
 }
 
 // ---------- Unidades SI / IP ----------
@@ -5805,6 +5950,27 @@ async function applySession(s) {
 
 // ---------- Escritorio, archivos recientes y arrastrar y soltar ----------
 function isDesktop() { return !!(window.visorDesktop && window.visorDesktop.isDesktop); }
+// Archivo del disco en la versión de escritorio: se lee por el protocolo visor-file:// en bloques,
+// directamente a un único arreglo del tamaño del archivo (sin copias entre procesos)
+function fileFromPath(f) {
+    const url = 'visor-file://archivo/?p=' + encodeURIComponent(f.path);
+    const read = async () => {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error(`no se pudo leer ${f.name} (${(await r.text()) || r.status})`);
+        const total = f.size, out = new Uint8Array(total), rd = r.body.getReader();
+        let off = 0, lastPct = -1;
+        for (;;) {
+            const { done, value } = await rd.read();
+            if (done) break;
+            if (off + value.length > total) throw new Error(`${f.name} cambió de tamaño mientras se leía`);
+            out.set(value, off); off += value.length;
+            const pct = Math.floor(100 * off / total);
+            if (total > 50e6 && pct !== lastPct && pct % 5 === 0) { lastPct = pct; setLoadingText(`Leyendo ${f.name} del disco: ${pct} %`); }
+        }
+        return off === total ? out.buffer : out.slice(0, off).buffer;
+    };
+    return { name: f.name, size: f.size, _path: f.path, arrayBuffer: read, text: async () => new TextDecoder().decode(await read()) };
+}
 function filePathOf(file) {
     if (!file) return '';
     if (file._path) return file._path;
@@ -5818,9 +5984,7 @@ async function openPath(p, asCase = false) {
     if (!isDesktop()) return;
     showLoading('Leyendo ' + String(p).split(/[\\/]/).pop() + '...');
     try {
-        const f = await window.visorDesktop.readFile(p);
-        const file = new File([f.data], f.name);
-        file._path = f.path;
+        const file = fileFromPath(await window.visorDesktop.statFile(p));
         hideLoading();
         if (asCase) await addCaseFileList([file]); else await openMainFile(file);
     } catch (e) {
@@ -5875,8 +6039,7 @@ function initDesktop() {
     if (!isDesktop()) return;
     document.getElementById('recent-box').classList.remove('hidden');
     window.visorDesktop.onOpenFile(async f => {
-        const file = new File([f.data], f.name);
-        file._path = f.path;
+        const file = fileFromPath(f);
         if (f.asCase) {
             if (App.backend !== 'sql') { showToast('Abra primero el SQL del caso base', 'error'); return; }
             await addCaseFileList([file]);

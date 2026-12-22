@@ -8,7 +8,8 @@ contextBridge.exposeInMainWorld('visorDesktop', {
     onOpenFile: cb => ipcRenderer.on('open-file', (_e, f) => cb(f)),
     // Comandos del menú de la aplicación (guardar sesión, Excel, informe...)
     onMenu: cb => ipcRenderer.on('menu', (_e, cmd) => cb(cmd)),
-    readFile: p => ipcRenderer.invoke('read-file', p),
+    // Ruta → { path, name, size }; el contenido se lee con fetch('visor-file://…') en bloques
+    statFile: p => ipcRenderer.invoke('stat-file', p),
     openDialog: asCase => ipcRenderer.invoke('open-dialog', !!asCase),
     pathForFile: file => { try { return webUtils.getPathForFile(file) || ''; } catch (e) { return ''; } },
     noteRecent: p => ipcRenderer.send('note-recent', p),

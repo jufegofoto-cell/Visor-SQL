@@ -2,6 +2,14 @@
 
 Visor offline de resultados de simulación térmica de **EnergyPlus / OpenStudio** (`eplusout.sql`), con soporte para EPW y CSV y funciones estilo DView: explorador de variables, temperaturas de zonas con curva promedio anual, mapas de calor, perfiles mensuales, estadísticas, PDF/CDF, curva de duración y dispersión. Solo se activan las variables que tienen datos en el archivo, y todas están disponibles en todos los gráficos (cada gráfico se adapta a la frecuencia horaria, diaria o mensual). La sección *Acerca de* (F1 en la versión de escritorio) explica cada tipo de gráfico.
 
+### Novedades 2.7.1
+
+- **Archivos SQL grandes** (probado con 1,6 GB y 68 millones de registros): `ReportData` se lee una sola vez y las series quedan en arreglos compactos; ya no se crea un índice ni se ordenan los registros, que multiplicaban la memoria y hacían que la carga terminara «sin datos». La base que queda abierta pesa unos MB.
+  - Memoria: durante la lectura se necesita ≈ 2,3 × el tamaño del archivo; después, ≈ 1 GB por cada 1,6 GB de archivo.
+  - Tiempo: ≈ 20–25 s por cada 1,6 GB; las estadísticas de todas las variables pasan a ~1 s.
+  - Si la memoria no alcanza, el visor lo dice (antes quedaba vacío sin explicar).
+- **Escritorio**: los archivos que se abren desde Windows (doble clic, «Abrir con», recientes, sesiones) se leen del disco en bloques por el protocolo interno `visor-file://` (`desktop-io.js`); antes viajaban completos entre procesos y un SQL grande agotaba la memoria.
+
 ### Novedades 2.7
 
 - **Escritorio**: doble clic sobre `.sql` / `.epw` (el instalador registra la asociación), «Abrir con…» (también con el portable), *Archivo → Abrir* (Ctrl+O), *Agregar casos SQL…*, **archivos recientes** (menú, barra lateral y lista de saltos de Windows) y una sola ventana: abrir otro archivo lo lleva a la ventana existente.
@@ -32,6 +40,7 @@ main.js                            Ventana de escritorio (Electron)
 package.json                       Dependencias y configuración de electron-builder
 build/icon.ico                     Ícono de la aplicación
 preload.js                         Puente seguro ventana ↔ Electron (abrir archivos, recientes, menú)
+desktop-io.js                      Lectura de archivos por visor-file:// (en bloques, sin copias por IPC)
 scripts/validate.js                Validación previa a la compilación
 scripts/sync-version.js            Copia la versión de package.json al HTML
 scripts/smoke-test.js              Prueba de humo en Electron (npm test)
@@ -44,8 +53,8 @@ tests/fixtures/                    Dos SQL de ejemplo (AirflowNetwork, 3 zonas, 
 1. Suba esta carpeta a un repositorio de GitHub.
 2. **Versión publicada:** cree y suba una etiqueta; el flujo compila y adjunta el `.exe` a un Release.
    ```
-   git tag v2.7.0
-   git push origin v2.7.0
+   git tag v2.7.1
+   git push origin v2.7.1
    ```
 3. **Prueba sin publicar:** pestaña *Actions* → *Compilar Windows x64* → *Run workflow*. Los `.exe` quedan en *Artifacts* de esa ejecución.
 
